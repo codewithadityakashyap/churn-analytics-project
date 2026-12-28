@@ -4,8 +4,11 @@ Customer Churn Analytics Project — Streaming Subscription Service
 
 Loads the public Telco Customer Churn dataset, generates a simulated
 streaming-engagement dataset, merges the two, cleans them, engineers a
-handful of extra features, and writes an analysis-ready CSV to
+tenure-bucket feature, and writes an analysis-ready CSV to
 data/churn_data_cleaned.csv.
+
+Scaling and one-hot encoding are NOT done here. They are fitted inside the
+model pipeline on training data only, so the test set cannot leak into them.
 
 Run:
     python src/data_cleaning_pipeline.py
@@ -15,8 +18,6 @@ import os
 
 import numpy as np
 import pandas as pd
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), "..", "data")
 TELCO_PATH = os.path.join(DATA_DIR, "telco_customer_churn.csv")
@@ -129,7 +130,7 @@ def treat_outliers(df):
 
 
 def fix_inconsistencies(df):
-    obj_cols = df.select_dtypes(include="object").columns
+    obj_cols = df.select_dtypes(include="object").columns.drop("customerID")
     for col in obj_cols:
         df[col] = df[col].astype(str).str.strip().str.title()
 
@@ -142,35 +143,21 @@ def fix_inconsistencies(df):
     return df
 
 
-def scale_numeric(df):
-    numeric_cols = [
-        "tenure",
-        "MonthlyCharges",
-        "TotalCharges",
-        "weekly_viewing_hours",
-        "avg_resolution_time",
-    ]
-    scaler = StandardScaler()
-    df[numeric_cols] = scaler.fit_transform(df[numeric_cols])
-    return df
-
-
 def engineer_features(df):
     df["tenure_bucket"] = pd.cut(
-        df["tenure"], bins=[0, 12, 24, 48, 72], labels=["0-12m", "13-24m", "25-48m", "49-72m"]
+        df["tenure"],
+        bins=[0, 12, 24, 48, 72],
+        labels=["0-12m", "13-24m", "25-48m", "49-72m"],
+        include_lowest=True,  # keep brand-new customers (tenure 0)
     )
-    return df
-
-
-def encode_categoricals(df):
-    cat_cols = [c for c in ["Contract", "PaymentMethod", "InternetService", "primary_device"] if c in df.columns]
-    df = pd.get_dummies(df, columns=cat_cols, drop_first=True)
     return df
 
 
 def validate(df):
     assert df[["customerID", "Churn"]].isnull().sum().sum() == 0, "Missing IDs or labels found"
     assert df.shape[0] > 0, "Dataset is empty after cleaning"
+    assert df["customerID"].is_unique, "Duplicate customer IDs found"
+    assert df.isnull().sum().sum() == 0, "Missing values remain after cleaning"
     print("Validation passed. Final shape:", df.shape)
 
 
@@ -182,21 +169,11 @@ def main():
     df = treat_outliers(df)
     df = fix_inconsistencies(df)
     df = engineer_features(df)
-    df = scale_numeric(df)
-    df = encode_categoricals(df)
 
     validate(df)
 
-    # Train/test split, stratified on churn, kept for downstream modeling
-    X = df.drop(columns=["Churn", "customerID"])
-    y = df["Churn"].map({"Yes": 1, "No": 0})
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, random_state=RANDOM_STATE, stratify=y
-    )
-    print(f"Train: {X_train.shape}, Test: {X_test.shape}")
-
     df.to_csv(OUTPUT_PATH, index=False)
-    print(f"Saved cleaned dataset to {OUTPUT_PATH}")
+    print("Saved data/churn_data_cleaned.csv")
 
 
 if __name__ == "__main__":
